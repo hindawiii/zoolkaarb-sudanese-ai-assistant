@@ -1,4 +1,6 @@
-import { corsHeaders, gatewayError, readBody } from "../_shared/request.ts";
+import type {} from "../_shared/ai-gateway/models.d.ts";
+import { GatewayError, generateChatCompletion } from "npm:@lovable.dev/ai-gateway@0.1.19";
+import { corsHeaders, gatewaySdkError, readBody } from "../_shared/request.ts";
 import { z } from "npm:zod@3.25.76";
 import { isPhotoEditAction } from "./actions.ts";
 
@@ -348,27 +350,23 @@ const buildAnimePrompt = (p: {
 };
 
 // Post-generation anatomy safety check (text-only LLM verdict).
-const verifyAnatomy = async (imageDataUrl: string, apiKey: string): Promise<{
+const verifyAnatomy = async (imageDataUrl: string): Promise<{
   ok: boolean; issues: string[]; suggestedProp?: string; unavailable?: boolean;
 }> => {
   try {
-    const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "google/gemini-2.5-flash",
-        messages: [{
-          role: "user",
-          content: [
-            { type: "text", text: "You are an anatomy safety checker for anime image generation. Inspect the image and reply with STRICT JSON only, no prose. Schema: {\"ok\": boolean, \"issues\": string[], \"suggestedProp\": \"none\"|\"saber\"|\"rasengan\"|\"staff\"}. Set ok=false if you detect ANY of: third arm/hand, extra floating disembodied hand, more than 5 fingers on a hand, merged/fused limbs, duplicated faces, or a held prop that clearly grows from the wrong shoulder. If ok=false, suggest \"none\" to drop the prop." },
-            { type: "image_url", image_url: { url: imageDataUrl } },
-          ],
-        }],
-      }),
+    const data = await generateChatCompletion({
+      model: "google/gemini-2.5-flash",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "You are an anatomy safety checker for anime image generation. Inspect the image and reply with STRICT JSON only, no prose. Schema: {\"ok\": boolean, \"issues\": string[], \"suggestedProp\": \"none\"|\"saber\"|\"rasengan\"|\"staff\"}. Set ok=false if you detect ANY of: third arm/hand, extra floating disembodied hand, more than 5 fingers on a hand, merged/fused limbs, duplicated faces, or a held prop that clearly grows from the wrong shoulder. If ok=false, suggest \"none\" to drop the prop." },
+          { type: "image_url", image_url: { url: imageDataUrl } },
+        ],
+      }],
     });
-    if (!res.ok) throw await gatewayError(res);
-    const data = await res.json();
-    const raw: string = data?.choices?.[0]?.message?.content ?? "";
+    const raw = typeof data?.choices?.[0]?.message?.content === "string"
+      ? data.choices[0].message.content
+      : "";
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return { ok: false, issues: [], unavailable: true };
     const parsed = JSON.parse(jsonMatch[0]);
@@ -378,19 +376,34 @@ const verifyAnatomy = async (imageDataUrl: string, apiKey: string): Promise<{
       suggestedProp: typeof parsed.suggestedProp === "string" ? parsed.suggestedProp : undefined,
     };
   } catch (e) {
-    if (e instanceof Response) throw e;
+    if (e instanceof GatewayError && (e.code === "payment_required" || e.code === "rate_limited")) {
+      throw gatewaySdkError(e);
+    }
     console.error("verifyAnatomy failed", e);
     return { ok: false, issues: [], unavailable: true };
   }
 };
 
+const MAX_SINGLE_IMAGE_CHARS = 6_000_000;
+const MAX_TOTAL_IMAGE_CHARS = 14_000_000;
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   try {
-    const { imageBase64, images, action, anime, outfitter, sceneSwap } = await readBody(req, z.object({ imageBase64: z.string().max(12000000).optional(), images: z.array(z.string().min(1).max(12000000)).max(4).optional(), action: z.string().min(1).max(100), anime: z.record(z.union([z.string().max(5000), z.boolean()])).optional(), outfitter: z.record(z.union([z.string().max(100), z.boolean()])).optional(), sceneSwap: z.object({ targetHint: z.string().max(1000).optional(), characterName: z.string().max(200).optional() }).optional() }));
+    const { imageBase64, images, action, anime, outfitter, sceneSwap } = await readBody(
+      req,
+      z.object({
+        imageBase64: z.string().max(MAX_SINGLE_IMAGE_CHARS).optional(),
+        images: z.array(z.string().min(1).max(MAX_SINGLE_IMAGE_CHARS)).max(4).optional(),
+        action: z.string().min(1).max(100),
+        anime: z.record(z.union([z.string().max(5000), z.boolean()])).optional(),
+        outfitter: z.record(z.union([z.string().max(100), z.boolean()])).optional(),
+        sceneSwap: z.object({ targetHint: z.string().max(1000).optional(), characterName: z.string().max(200).optional() }).optional(),
+      }),
+    );
     if (!isPhotoEditAction(action)) {
-      return new Response(JSON.stringify({ error: "عملية غير مدعومة / Unsupported action" }), {
+      return new Response(JSON.stringify({ error: "عملية غير مدعومة / Unsupported action", code: "INVALID_REQUEST" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -402,25 +415,29 @@ Deno.serve(async (req) => {
         : [];
     const noImageActions = ["outfit-swatch"];
     if (imageList.length === 0 && !noImageActions.includes(action)) {
-      return new Response(JSON.stringify({ error: "imageBase64 or images is required" }), {
+      return new Response(JSON.stringify({ error: "imageBase64 or images is required", code: "INVALID_REQUEST" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-
-    const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
-    if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY is not configured");
+    const totalChars = imageList.reduce((sum, img) => sum + img.length, 0);
+    if (totalChars > MAX_TOTAL_IMAGE_CHARS) {
+      return new Response(
+        JSON.stringify({ error: "حجم الصور الإجمالي كبير جداً، قلل حجم الصور / Total image payload too large", code: "INVALID_REQUEST" }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
 
     if ((action === "outfitter-studio" || action === "outfit-swatch") && !OUTFIT_VARIANTS[outfitter?.variant ?? ""]) {
-      return new Response(JSON.stringify({ error: "تصميم الملابس غير معروف / Unknown outfit" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ error: "تصميم الملابس غير معروف / Unknown outfit", code: "INVALID_REQUEST" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
     if (action === "anime-studio" && !STYLE_PROMPTS[anime?.style ?? ""]) {
-      return new Response(JSON.stringify({ error: "استايل الأنمي غير معروف / Unknown anime style" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ error: "استايل الأنمي غير معروف / Unknown anime style", code: "INVALID_REQUEST" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
     // Standalone anatomy verification action (called after generation).
     if (action === "verify-anime-anatomy") {
       const toDataUrl2 = (s: string) => s.startsWith("data:") ? s : `data:image/png;base64,${s}`;
-      const verdict = await verifyAnatomy(toDataUrl2(imageList[0]), LOVABLE_API_KEY);
+      const verdict = await verifyAnatomy(toDataUrl2(imageList[0]));
       return new Response(JSON.stringify(verdict), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -465,34 +482,35 @@ Deno.serve(async (req) => {
 
     const toDataUrl = (s: string) =>
       s.startsWith("data:") ? s : `data:image/png;base64,${s}`;
-    const content: Array<Record<string, unknown>> = [{ type: "text", text: prompt }];
+    const content: Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }> = [
+      { type: "text", text: prompt },
+    ];
     for (const img of imageList) {
       content.push({ type: "image_url", image_url: { url: toDataUrl(img) } });
     }
 
-    const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "google/gemini-2.5-flash-image",
-        messages: [{ role: "user", content }],
-        modalities: ["image", "text"],
-      }),
+    const data = await generateChatCompletion({
+      model: "google/gemini-2.5-flash-image",
+      messages: [{ role: "user", content }],
+      modalities: ["image", "text"],
     });
 
-    if (!response.ok) return await gatewayError(response);
-
-    const data = await response.json();
+    const choice = data?.choices?.[0];
     const imageUrl: string | undefined =
-      data?.choices?.[0]?.message?.images?.[0]?.image_url?.url;
+      choice?.message?.images?.[0]?.image_url?.url;
 
     if (!imageUrl) {
-      console.error("No image returned:", JSON.stringify(data).slice(0, 500));
-      return new Response(JSON.stringify({ error: "No image returned" }), {
-        status: 500,
+      const textNote = typeof choice?.message?.content === "string" ? choice.message.content.trim().slice(0, 240) : "";
+      const finishReason = choice?.finish_reason ?? "";
+      const isRefusal = Boolean(textNote) || finishReason === "content_filter";
+      console.error("No image returned:", { finishReason, textNote, action, imageCount: imageList.length });
+      return new Response(JSON.stringify({
+        error: isRefusal
+          ? "لم يقبل النموذج توليد هذه الصورة / Model did not generate an image for this request"
+          : "لم ترجع صورة من المحرك / No image returned",
+        code: isRefusal ? "PROVIDER_REFUSAL" : "NO_IMAGE_RETURNED",
+      }), {
+        status: 422,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -503,10 +521,6 @@ Deno.serve(async (req) => {
     });
   } catch (e) {
     if (e instanceof Response) return e;
-    console.error("photo-edit error:", e);
-    return new Response(
-      JSON.stringify({ error: "تعذرت المعالجة / Processing failed" }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
-    );
+    return gatewaySdkError(e);
   }
 });

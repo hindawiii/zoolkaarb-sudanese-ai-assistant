@@ -2,11 +2,12 @@ import BackButton from "@/components/BackButton";
 import { Upload, Download, Loader2, RotateCcw, Share2, Sparkles, Shirt, Crown, Glasses, Wand2, Check, Eye, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { useUser } from "@/store/userStore";
 import { consumeUse, getRemaining, grantAdReward } from "@/lib/studioQuota";
 import { addZoolWatermark } from "@/lib/watermark";
+import { optimizeStudioImage, SINGLE_IMAGE_MAX_DIM } from "@/lib/imageOptimize";
+import { invokePhotoEdit } from "@/lib/invokePhotoEdit";
 import RewardedAdModal from "@/components/studio/RewardedAdModal";
 import QuotaBadge from "@/components/studio/QuotaBadge";
 
@@ -216,14 +217,6 @@ const COLLECTIONS: Record<string, CollectionDef[]> = {
 };
 
 
-const fileToBase64 = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = reject;
-    r.readAsDataURL(file);
-  });
-
 // Lightweight client-side pose-stub (Mediapipe-style placeholder). Returns pose hint string.
 const detectPose = async (dataUrl: string): Promise<{ pose: string; hasFace: boolean }> => {
   try {
@@ -303,25 +296,28 @@ const OutfitterStudio = () => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    if (!file.type.startsWith("image/")) return toast({ title: isRtl ? "صورة غير صالحة" : "Invalid", variant: "destructive" });
-    if (file.size > 8 * 1024 * 1024) return toast({ title: isRtl ? "كبيرة جداً (8MB)" : "Too large", variant: "destructive" });
-    const b64 = await fileToBase64(file);
-    setImage(b64);
-    setOutput(null);
-    setAnalyzing(true);
-    // Auto-detect framing from aspect ratio: portrait-ish → likely half-body / upper-body crop
-    const probe = new Image();
-    probe.src = b64;
-    await new Promise((res) => (probe.onload = res));
-    const aspect = probe.width / probe.height;
-    const autoFraming: "full" | "half" = aspect < 0.6 ? "full" : "half";
-    setFraming(autoFraming);
-    setIncludeShoes(autoFraming === "full");
-    setIncludeCane(false);
-    const meta = await detectPose(b64);
-    setPose(meta.pose);
-    setAnalyzing(false);
-    if (!meta.hasFace) toast({ title: isRtl ? "ما لقينا وجه واضح" : "No clear face" });
+    try {
+      const b64 = await optimizeStudioImage(file, { maxDimension: SINGLE_IMAGE_MAX_DIM });
+      setImage(b64);
+      setOutput(null);
+      setAnalyzing(true);
+      // Auto-detect framing from aspect ratio: portrait-ish → likely half-body / upper-body crop
+      const probe = new Image();
+      probe.src = b64;
+      await new Promise((res) => (probe.onload = res));
+      const aspect = probe.width / probe.height;
+      const autoFraming: "full" | "half" = aspect < 0.6 ? "full" : "half";
+      setFraming(autoFraming);
+      setIncludeShoes(autoFraming === "full");
+      setIncludeCane(false);
+      const meta = await detectPose(b64);
+      setPose(meta.pose);
+      setAnalyzing(false);
+      if (!meta.hasFace) toast({ title: isRtl ? "ما لقينا وجه واضح" : "No clear face" });
+    } catch (err) {
+      setAnalyzing(false);
+      toast({ title: isRtl ? "صورة غير صالحة" : "Invalid image", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    }
   };
 
   const genderAware = category === "heritage" || category === "formal";
@@ -365,11 +361,12 @@ const OutfitterStudio = () => {
               includeCane: framing === "full" && includeCane,
             },
           };
-      const { data, error } = await supabase.functions.invoke("photo-edit", { body });
-      if (error) throw error;
-      if (data?.code === "AI_CREDITS_EXHAUSTED") { setAiCreditsExhausted(true); throw new Error(isRtl ? "رصيد الذكاء الاصطناعي خلص" : "AI balance exhausted"); }
-      if (data?.error) throw new Error(data.error);
-      if (!data?.imageUrl) throw new Error("No image");
+      const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>(body, isRtl);
+      if (apiErr) {
+        if (apiErr.code === "AI_CREDITS_EXHAUSTED") setAiCreditsExhausted(true);
+        throw new Error(apiErr.message);
+      }
+      if (!data?.imageUrl) throw new Error(isRtl ? "لم ترجع صورة من المحرك." : "No image returned.");
       if (tab === "garment") setSwatchCache((c) => ({ ...c, [variantId]: data.imageUrl }));
       else setTryOnCache((c) => ({ ...c, [variantId]: data.imageUrl }));
     } catch (err) {
@@ -389,33 +386,29 @@ const OutfitterStudio = () => {
     if (!image) return;
     setLoading(true); setPendingOutput(null);
     try {
-      const { data, error } = await supabase.functions.invoke("photo-edit", {
-        body: {
-          imageBase64: image,
-          action: "outfitter-studio",
-          outfitter: {
-            category, gender, variant, eyewear, headwear,
-            mixMatch, mixTarget: mixMatch ? mixTarget : undefined,
-            pose, framing,
-            includeShoes: framing === "full" && includeShoes,
-            includeCane: framing === "full" && includeCane,
-          },
+      const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>({
+        imageBase64: image,
+        action: "outfitter-studio",
+        outfitter: {
+          category, gender, variant, eyewear, headwear,
+          mixMatch, mixTarget: mixMatch ? mixTarget : undefined,
+          pose, framing,
+          includeShoes: framing === "full" && includeShoes,
+          includeCane: framing === "full" && includeCane,
         },
-      });
-      if (error) throw error;
-      if (data?.code === "AI_CREDITS_EXHAUSTED") {
-        setAiCreditsExhausted(true);
+      }, isRtl);
+      if (apiErr) {
+        if (apiErr.code === "AI_CREDITS_EXHAUSTED") setAiCreditsExhausted(true);
         toast({
-          title: isRtl ? "رصيد الذكاء الاصطناعي خلص" : "AI balance exhausted",
-          description: isRtl
-            ? "زِد رصيد Lovable AI من إعدادات مساحة العمل عشان نكمل التعديل."
-            : "Add Lovable AI balance in workspace settings to keep editing.",
+          title: apiErr.code === "AI_CREDITS_EXHAUSTED"
+            ? (isRtl ? "رصيد الذكاء الاصطناعي خلص" : "AI balance exhausted")
+            : (isRtl ? "ما زبط" : "Failed"),
+          description: apiErr.message,
           variant: "destructive",
         });
         return;
       }
-      if (data?.error) throw new Error(data.error);
-      if (!data?.imageUrl) throw new Error("No image");
+      if (!data?.imageUrl) throw new Error(isRtl ? "لم ترجع صورة من المحرك." : "No image returned.");
       setAiCreditsExhausted(false);
       const watermarked = await addZoolWatermark(data.imageUrl);
       setPendingOutput(watermarked);

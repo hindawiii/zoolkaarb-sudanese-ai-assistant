@@ -2,27 +2,16 @@ import BackButton from "@/components/BackButton";
 import { Download, Loader2, RotateCcw, Plus, X, Share2 } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { useUser } from "@/store/userStore";
 import { STUDIO_TOOLS } from "@/lib/studioTools";
 import { consumeUse, getRemaining, grantAdReward, type StudioToolId } from "@/lib/studioQuota";
 import { addZoolWatermark } from "@/lib/watermark";
+import { MULTI_IMAGE_MAX_DIM, optimizeStudioImage, SINGLE_IMAGE_MAX_DIM } from "@/lib/imageOptimize";
+import { invokePhotoEdit } from "@/lib/invokePhotoEdit";
 import RewardedAdModal from "@/components/studio/RewardedAdModal";
 import QuotaBadge from "@/components/studio/QuotaBadge";
 import { Button } from "@/components/ui/button";
-
-const fileToBase64 = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = reject;
-    r.readAsDataURL(file);
-  });
-
-
-const isAiCreditsExhausted = (data: unknown) =>
-  typeof data === "object" && data !== null && "code" in data && data.code === "AI_CREDITS_EXHAUSTED";
 
 const StudioToolPage = () => {
   const navigate = useNavigate();
@@ -63,20 +52,19 @@ const StudioToolPage = () => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      toast({ title: "Invalid", description: "Please select an image.", variant: "destructive" });
-      return;
+    try {
+      const b64 = await optimizeStudioImage(file, {
+        maxDimension: maxImages > 1 ? MULTI_IMAGE_MAX_DIM : SINGLE_IMAGE_MAX_DIM,
+      });
+      setImages((prev) => {
+        if (prev.length >= maxImages) return [...prev.slice(1), b64];
+        return [...prev, b64];
+      });
+      setOutput(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : (isRtl ? "تعذر تجهيز الصورة" : "Failed to prepare image");
+      toast({ title: isRtl ? "صورة غير صالحة" : "Invalid image", description: msg, variant: "destructive" });
     }
-    if (file.size > 8 * 1024 * 1024) {
-      toast({ title: "Too large", description: "Max 8MB.", variant: "destructive" });
-      return;
-    }
-    const b64 = await fileToBase64(file);
-    setImages((prev) => {
-      if (prev.length >= maxImages) return [...prev.slice(1), b64];
-      return [...prev, b64];
-    });
-    setOutput(null);
   };
 
   const removeAt = (i: number) => setImages((prev) => prev.filter((_, idx) => idx !== i));
@@ -88,20 +76,27 @@ const StudioToolPage = () => {
       if (images.length === 1) body.imageBase64 = images[0];
       else body.images = images;
 
-      const { data, error } = await supabase.functions.invoke("photo-edit", { body });
-      if (error) throw error;
-      if (isAiCreditsExhausted(data)) {
+      const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>(body, isRtl);
+      if (apiErr) {
         toast({
-          title: isRtl ? "رصيد الذكاء الاصطناعي خلص" : "AI balance exhausted",
-          description: isRtl
-            ? "الصفحة شغالة، لكن تعديل الصور يحتاج شحن رصيد Cloud & AI من إعدادات مساحة العمل."
-            : "The page is still working, but image editing needs more Cloud & AI balance in workspace settings.",
+          title: apiErr.code === "AI_CREDITS_EXHAUSTED"
+            ? (isRtl ? "رصيد الذكاء الاصطناعي خلص" : "AI balance exhausted")
+            : apiErr.code === "RATE_LIMITED"
+              ? (isRtl ? "ضغط مؤقت" : "Rate limited")
+              : (isRtl ? "ما زبط" : "Failed"),
+          description: apiErr.message,
           variant: "destructive",
         });
         return;
       }
-      if (data?.error) throw new Error(data.error);
-      if (!data?.imageUrl) throw new Error("No image returned");
+      if (!data?.imageUrl) {
+        toast({
+          title: isRtl ? "ما زبط" : "Failed",
+          description: isRtl ? "لم ترجع صورة من المحرك (لم يُخصم رصيدك)." : "No image returned (no credit used).",
+          variant: "destructive",
+        });
+        return;
+      }
 
       const watermarked = await addZoolWatermark(data.imageUrl);
       setOutput(watermarked);

@@ -2,11 +2,12 @@ import BackButton from "@/components/BackButton";
 import { Upload, Download, Loader2, RotateCcw, Share2, Sparkles, Zap, Wind, Flame, Swords, Drama, Check, AlertTriangle, Eye, ShieldCheck, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { useUser } from "@/store/userStore";
 import { consumeUse, getRemaining, grantAdReward } from "@/lib/studioQuota";
 import { addZoolWatermark } from "@/lib/watermark";
+import { MULTI_IMAGE_MAX_DIM, optimizeStudioImage, SINGLE_IMAGE_MAX_DIM } from "@/lib/imageOptimize";
+import { invokePhotoEdit } from "@/lib/invokePhotoEdit";
 import RewardedAdModal from "@/components/studio/RewardedAdModal";
 import QuotaBadge from "@/components/studio/QuotaBadge";
 import {
@@ -76,17 +77,6 @@ const HANDS = [
 ] as const;
 
 type LogEntry = { id: number; kind: "info" | "warn" | "error" | "ok"; text: string; suggestion?: string; suggestedProp?: string };
-
-const fileToBase64 = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = reject;
-    r.readAsDataURL(file);
-  });
-
-const isAiCreditsExhausted = (data: unknown) =>
-  typeof data === "object" && data !== null && "code" in data && (data as { code?: string }).code === "AI_CREDITS_EXHAUSTED";
 
 const preprocess = async (dataUrl: string): Promise<{ face: boolean | null; pose: string }> => {
   try {
@@ -158,14 +148,17 @@ const AnimeStudio = () => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    if (!file.type.startsWith("image/")) return toast({ title: isRtl ? "صورة غير صالحة" : "Invalid", variant: "destructive" });
-    if (file.size > 8 * 1024 * 1024) return toast({ title: isRtl ? "الصورة كبيرة (max 8MB)" : "Too large", variant: "destructive" });
-    const b64 = await fileToBase64(file);
-    setImage(b64); setOutput(null); setPendingOutput(null); setLog([]);
-    setAnalyzing(true);
-    const meta = await preprocess(b64);
-    setAnalyzing(false);
-    if (meta.face === false) pushLog("warn", isRtl ? "ما لقينا وجه واضح — جرب صورة أوضح." : "No clear face detected — try a clearer photo.");
+    try {
+      const b64 = await optimizeStudioImage(file, { maxDimension: SINGLE_IMAGE_MAX_DIM });
+      setImage(b64); setOutput(null); setPendingOutput(null); setLog([]);
+      setAnalyzing(true);
+      const meta = await preprocess(b64);
+      setAnalyzing(false);
+      if (meta.face === false) pushLog("warn", isRtl ? "ما لقينا وجه واضح — جرب صورة أوضح." : "No clear face detected — try a clearer photo.");
+    } catch (err) {
+      setAnalyzing(false);
+      toast({ title: isRtl ? "صورة غير صالحة" : "Invalid image", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    }
   };
 
   const generate = async () => {
@@ -173,42 +166,45 @@ const AnimeStudio = () => {
     setLoading(true); setPendingOutput(null);
     pushLog("info", isRtl ? "الخال شغال.. برسم في الهالة القتالية" : "Rendering the battle aura...");
     try {
-      const { data, error } = await supabase.functions.invoke("photo-edit", {
-        body: {
-          imageBase64: image,
-          action: "anime-studio",
-          anime: {
-            style, hero: hero || undefined, aura, hair, prop, guardian,
-            heroText: activeChar
-              ? `${activeChar.prompt} ${activeChar.forms.find((f) => f.id === heroForm)?.prompt ?? ""}`.trim()
-              : undefined,
-            formLabel: activeChar?.forms.find((f) => f.id === heroForm)?.en,
-            auraText: styleAuras.find((a) => a.id === aura)?.prompt,
-            hairText: styleHairs.find((h) => h.id === hair)?.prompt,
-            bodyPose: bodyPose === "auto" ? undefined : bodyPose,
-            visibleHand: visibleHand === "auto" ? undefined : visibleHand,
-            safeMode,
-          },
+      const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>({
+        imageBase64: image,
+        action: "anime-studio",
+        anime: {
+          style, hero: hero || undefined, aura, hair, prop, guardian,
+          heroText: activeChar
+            ? `${activeChar.prompt} ${activeChar.forms.find((f) => f.id === heroForm)?.prompt ?? ""}`.trim()
+            : undefined,
+          formLabel: activeChar?.forms.find((f) => f.id === heroForm)?.en,
+          auraText: styleAuras.find((a) => a.id === aura)?.prompt,
+          hairText: styleHairs.find((h) => h.id === hair)?.prompt,
+          bodyPose: bodyPose === "auto" ? undefined : bodyPose,
+          visibleHand: visibleHand === "auto" ? undefined : visibleHand,
+          safeMode,
         },
-      });
-      if (error) throw error;
-      if (isAiCreditsExhausted(data)) {
-        pushLog("error", isRtl ? "رصيد الذكاء الاصطناعي خلص." : "AI balance exhausted.");
-        toast({ title: isRtl ? "رصيد الذكاء الاصطناعي خلص" : "AI balance exhausted", variant: "destructive" });
+      }, isRtl);
+      if (apiErr) {
+        pushLog("error", apiErr.message);
+        toast({
+          title: apiErr.code === "AI_CREDITS_EXHAUSTED"
+            ? (isRtl ? "رصيد الذكاء الاصطناعي خلص" : "AI balance exhausted")
+            : (isRtl ? "ما زبط" : "Failed"),
+          description: apiErr.message,
+          variant: "destructive",
+        });
         return;
       }
-      if (data?.error) throw new Error(data.error);
-      if (!data?.imageUrl) throw new Error("No image returned");
+      if (!data?.imageUrl) throw new Error(isRtl ? "لم ترجع صورة من المحرك." : "No image returned.");
 
       // Safety check
       setVerifying(true);
-      const { data: v, error: verificationError } = await supabase.functions.invoke("photo-edit", {
-        body: { imageBase64: data.imageUrl, action: "verify-anime-anatomy" },
-      });
+      const { data: v, error: verifyErr } = await invokePhotoEdit<{ ok?: boolean; issues?: string[]; suggestedProp?: string; unavailable?: boolean }>(
+        { imageBase64: data.imageUrl, action: "verify-anime-anatomy" },
+        isRtl,
+      );
       setVerifying(false);
 
       const watermarked = await addZoolWatermark(data.imageUrl);
-      if (verificationError || !v || v.unavailable) {
+      if (verifyErr || !v || v.unavailable) {
         pushLog("warn", isRtl ? "فحص السلامة غير متاح — راجع الصورة يدوياً قبل القبول." : "Safety check unavailable — review manually before accepting.");
         setPendingOutput(watermarked);
       } else if (v.ok === false) {
@@ -236,9 +232,12 @@ const AnimeStudio = () => {
   const handleScenePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file || !file.type.startsWith("image/")) return;
-    if (file.size > 8 * 1024 * 1024) return toast({ title: isRtl ? "الصورة كبيرة (max 8MB)" : "Too large", variant: "destructive" });
-    setSceneImage(await fileToBase64(file));
+    if (!file) return;
+    try {
+      setSceneImage(await optimizeStudioImage(file, { maxDimension: MULTI_IMAGE_MAX_DIM }));
+    } catch (err) {
+      toast({ title: isRtl ? "صورة غير صالحة" : "Invalid image", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    }
   };
 
   const generateSceneSwap = async () => {
@@ -247,23 +246,20 @@ const AnimeStudio = () => {
     pushLog("info", isRtl ? "الخال شغال.. بركبك مكان الشخصية" : "Placing you into the scene...");
     try {
       const heroLabel = CHARACTERS.find((h) => h.id === hero);
-      const { data, error } = await supabase.functions.invoke("photo-edit", {
-        body: {
-          images: [sceneImage, image],
-          action: "anime-scene-swap",
-          sceneSwap: {
-            targetHint: sceneTarget || undefined,
-            characterName: heroLabel ? heroLabel.en : undefined,
-          },
+      const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>({
+        images: [sceneImage, image],
+        action: "anime-scene-swap",
+        sceneSwap: {
+          targetHint: sceneTarget || undefined,
+          characterName: heroLabel ? heroLabel.en : undefined,
         },
-      });
-      if (error) throw error;
-      if (isAiCreditsExhausted(data)) {
-        pushLog("error", isRtl ? "رصيد الذكاء الاصطناعي خلص." : "AI balance exhausted.");
+      }, isRtl);
+      if (apiErr) {
+        pushLog("error", apiErr.message);
+        toast({ title: isRtl ? "ما زبط" : "Failed", description: apiErr.message, variant: "destructive" });
         return;
       }
-      if (data?.error) throw new Error(data.error);
-      if (!data?.imageUrl) throw new Error("No image returned");
+      if (!data?.imageUrl) throw new Error(isRtl ? "لم ترجع صورة من المحرك." : "No image returned.");
       const watermarked = await addZoolWatermark(data.imageUrl);
       setPendingOutput(watermarked);
       pushLog("ok", isRtl ? "المعاينة جاهزة — راجعها قبل الحفظ" : "Preview ready — review before saving");
