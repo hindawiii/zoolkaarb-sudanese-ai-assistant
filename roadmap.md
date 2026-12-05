@@ -4,7 +4,7 @@
 
 - [x] Phase 1: permanently removed Face Swap from discovery, tool registry, quota types, metadata and server operations; live legacy request returns 400, browser route unavailable, other tools reachable, six regression tests passed
 - [x] Phase 2: added client-side photo optimization (1280px single / 1024px multi JPEG), migrated photo-edit to `@lovable.dev/ai-gateway` SDK with structured GatewayError and 422 refusal/no-image mapping, parsed HTTP error bodies cleanly on Studio pages without charging credits on failure; resumed Cloud, deployed photo-edit, verified live 400 invalid-action and 200 image generation, verified browser downscaling on Smart Blender / Anime / Outfitter, and passed 10 unit tests
-- [ ] Phase 3: replace opaque watermark with constrained bilingual Rasma signature and safe corner placement
+- [x] Phase 3: replaced opaque logo recoloring with a locally composited bilingual Rasma signature; fixed 19% width and bounded 28–36px standard clearance, four safe corners and an optional toggle shared by Blender / Anime / Outfitter; live generation → corner changes → PNG download verified without extra AI requests or credits, light/dark image contrast and 320/686/1280px controls checked, 20 regression tests passed
 - [ ] Phase 4: guided edit choices, English prompt compiler and localized pre-generation summary; improve identity, multi-image composition and outfit reference fidelity
 - [ ] Phase 5: Smart Blender preview, with app credits consumed only on acceptance; distinguish app credits from paid AI generation costs
 - [ ] Phase 6: Studio inspiration, Share connection radar, Data Saver measured savings and chat suggestions above composer

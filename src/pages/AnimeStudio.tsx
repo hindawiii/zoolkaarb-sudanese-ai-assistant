@@ -5,7 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "@/hooks/use-toast";
 import { useUser } from "@/store/userStore";
 import { consumeUse, getRemaining, grantAdReward } from "@/lib/studioQuota";
-import { addZoolWatermark } from "@/lib/watermark";
+import { useRasmaSignature } from "@/hooks/useRasmaSignature";
+import SignatureControls from "@/components/studio/SignatureControls";
 import { MULTI_IMAGE_MAX_DIM, optimizeStudioImage, SINGLE_IMAGE_MAX_DIM } from "@/lib/imageOptimize";
 import { invokePhotoEdit } from "@/lib/invokePhotoEdit";
 import RewardedAdModal from "@/components/studio/RewardedAdModal";
@@ -101,6 +102,7 @@ const AnimeStudio = () => {
   const [image, setImage] = useState<string | null>(null);
   const [pendingOutput, setPendingOutput] = useState<string | null>(null);
   const [output, setOutput] = useState<string | null>(null);
+  const { signatureOptions, setSignatureOptions, signedOutput, signedPendingOutput, signatureError } = useRasmaSignature(output, pendingOutput);
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -203,21 +205,20 @@ const AnimeStudio = () => {
       );
       setVerifying(false);
 
-      const watermarked = await addZoolWatermark(data.imageUrl);
       if (verifyErr || !v || v.unavailable) {
         pushLog("warn", isRtl ? "فحص السلامة غير متاح — راجع الصورة يدوياً قبل القبول." : "Safety check unavailable — review manually before accepting.");
-        setPendingOutput(watermarked);
+        setPendingOutput(data.imageUrl);
       } else if (v.ok === false) {
         const issues: string[] = Array.isArray(v.issues) ? v.issues : [];
         const suggest = v.suggestedProp && v.suggestedProp !== prop
           ? (isRtl ? `جرّب المهارة "${PROPS.find(x => x.id === v.suggestedProp)?.labelAr ?? v.suggestedProp}" أو فعّل الوضع البديل` : `Try prop "${v.suggestedProp}" or enable Safe Mode`)
           : (isRtl ? "فعّل الوضع البديل (طاقة معلّقة) أو حدّد اليد الظاهرة يدويًا" : "Enable Safe Mode or set the visible hand manually");
         pushLog("error", isRtl ? `فحص السلامة رصد مشكلة: ${issues.join(" • ") || "تشوّه تشريحي"}` : `Safety check found: ${issues.join(" • ") || "anatomy issue"}`, suggest, v.suggestedProp);
-        setPendingOutput(watermarked); // still show it, but require review
+        setPendingOutput(data.imageUrl); // still show it, but require review
         toast({ title: isRtl ? "لازم مراجعة" : "Review needed", description: isRtl ? "الفحص الآلي رصد ملاحظات — راجع المعاينة" : "Auto-check flagged issues — review preview", variant: "destructive" });
       } else {
         pushLog("ok", isRtl ? "الفحص التشريحي: نظيف ✓" : "Anatomy check: clean ✓");
-        setPendingOutput(watermarked);
+        setPendingOutput(data.imageUrl);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed";
@@ -260,8 +261,7 @@ const AnimeStudio = () => {
         return;
       }
       if (!data?.imageUrl) throw new Error(isRtl ? "لم ترجع صورة من المحرك." : "No image returned.");
-      const watermarked = await addZoolWatermark(data.imageUrl);
-      setPendingOutput(watermarked);
+      setPendingOutput(data.imageUrl);
       pushLog("ok", isRtl ? "المعاينة جاهزة — راجعها قبل الحفظ" : "Preview ready — review before saving");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed";
@@ -314,13 +314,13 @@ const AnimeStudio = () => {
   };
 
   const shareOutput = async () => {
-    if (!output) return;
+    if (!signedOutput) return;
     try {
-      const blob = await (await fetch(output)).blob();
+      const blob = await (await fetch(signedOutput)).blob();
       const file = new File([blob], "rasma-anime.png", { type: "image/png" });
       const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
       if (nav.canShare && nav.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Rasma Anime Studio" });
-      else { const a = document.createElement("a"); a.href = output; a.download = "rasma-anime.png"; a.click(); }
+      else { const a = document.createElement("a"); a.href = signedOutput; a.download = "rasma-anime.png"; a.click(); }
     } catch { /* ignore */ }
   };
 
@@ -351,15 +351,17 @@ const AnimeStudio = () => {
 
       <input ref={fileInputRef} type="file" accept="image/*" onChange={handlePick} className="hidden" />
 
+      <SignatureControls options={signatureOptions} onChange={setSignatureOptions} isRtl={isRtl} disabled={loading} error={signatureError} />
+
       {/* Preview / output */}
       <div className="px-4 mt-4">
         {output ? (
           <div className="rounded-3xl border border-border bg-card overflow-hidden relative">
-            <img src={output} alt="anime result" className="w-full h-auto block" />
+            <img src={signedOutput ?? undefined} alt="anime result" className="w-full h-auto block" />
           </div>
         ) : previewShown ? (
           <div className="rounded-3xl border-2 border-gold bg-card overflow-hidden relative">
-            <img src={pendingOutput!} alt="preview" className="w-full h-auto block" />
+            <img src={signedPendingOutput ?? undefined} alt="preview" className="w-full h-auto block" />
             <div className="absolute top-2 start-2 px-2 py-1 rounded-full bg-gold/95 backdrop-blur text-[10px] font-bold font-cairo text-primary-foreground flex items-center gap-1">
               <Eye className="w-3 h-3" /> {isRtl ? "معاينة قبل الحفظ" : "Preview before saving"}
             </div>
@@ -407,7 +409,7 @@ const AnimeStudio = () => {
             <button onClick={generate} disabled={loading} className="flex-1 py-2.5 rounded-xl bg-secondary text-secondary-foreground text-xs font-semibold active:scale-95 flex items-center justify-center gap-1.5">
               <RotateCcw className="w-3.5 h-3.5" />{isRtl ? "أعِد التوليد" : "Regenerate"}
             </button>
-            <button onClick={acceptPreview} className="flex-1 py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-bold active:scale-95 flex items-center justify-center gap-1.5">
+            <button onClick={acceptPreview} disabled={!signedPendingOutput} className="flex-1 py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-bold active:scale-95 flex items-center justify-center gap-1.5">
               <Check className="w-3.5 h-3.5" />{isRtl ? "قبول وحفظ" : "Accept"}
             </button>
           </div>
@@ -418,10 +420,10 @@ const AnimeStudio = () => {
             <button onClick={reset} className="flex-1 py-2.5 rounded-xl bg-card border border-border text-xs font-semibold text-foreground active:scale-95 flex items-center justify-center gap-1.5">
               <RotateCcw className="w-3.5 h-3.5" />{isRtl ? "من جديد" : "Reset"}
             </button>
-            <button onClick={shareOutput} className="flex-1 py-2.5 rounded-xl bg-secondary text-secondary-foreground text-xs font-semibold active:scale-95 flex items-center justify-center gap-1.5">
+            <button onClick={shareOutput} disabled={!signedOutput} className="flex-1 py-2.5 rounded-xl bg-secondary text-secondary-foreground text-xs font-semibold active:scale-95 flex items-center justify-center gap-1.5">
               <Share2 className="w-3.5 h-3.5" />{isRtl ? "مشاركة" : "Share"}
             </button>
-            <a href={output} download="rasma-anime.png" className="flex-1 py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95">
+            <a href={signedOutput ?? undefined} download="rasma-anime.png" className="flex-1 py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95">
               <Download className="w-3.5 h-3.5" />{isRtl ? "حفظ" : "Save"}
             </a>
           </div>

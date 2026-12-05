@@ -1,5 +1,7 @@
 # Architecture rules
 
+- Composite the bilingual studio signature locally from untouched generated images with shared corner bounds; changing signature options must never invoke AI or consume credits.
+
 - Load feature pages lazily behind a route error boundary to isolate failures and reduce initial downloads.
 - Preserve dedicated anime and outfitter routes as the authoritative implementations; generic studio handles only generic tools.
 - Validate photo-edit operations against its server-side allowlist before processing images or calling AI, so removed tools cannot be invoked through legacy clients.
