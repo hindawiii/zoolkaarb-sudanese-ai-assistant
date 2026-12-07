@@ -11,6 +11,8 @@ import { optimizeStudioImage, SINGLE_IMAGE_MAX_DIM } from "@/lib/imageOptimize";
 import { invokePhotoEdit } from "@/lib/invokePhotoEdit";
 import RewardedAdModal from "@/components/studio/RewardedAdModal";
 import QuotaBadge from "@/components/studio/QuotaBadge";
+import EditPromptControls from "@/components/studio/EditPromptControls";
+import { defaultEditOptions, type EditOptions } from "../../supabase/functions/photo-edit/promptMatrix";
 
 const TOOL_ID = "clothes-changer" as const;
 
@@ -273,6 +275,7 @@ const OutfitterStudio = () => {
   const [tryOnCache, setTryOnCache] = useState<Record<string, string>>({});
   const [previewLoading, setPreviewLoading] = useState(false);
   const [openCollection, setOpenCollection] = useState<string | null>(null);
+  const [editOptions, setEditOptions] = useState<EditOptions>(defaultEditOptions("outfit"));
 
 
   useEffect(() => { setRemaining(getRemaining(TOOL_ID)); }, []);
@@ -354,8 +357,9 @@ const OutfitterStudio = () => {
       const body = tab === "garment"
         ? { action: "outfit-swatch", outfitter: { variant: variantId } }
         : {
-            imageBase64: image,
+            ...(swatchCache[variantId] ? { images: [image, swatchCache[variantId]] } : { imageBase64: image }),
             action: "outfitter-studio",
+            editOptions,
             outfitter: {
               category, gender, variant: variantId, eyewear, headwear,
               pose, framing,
@@ -389,8 +393,9 @@ const OutfitterStudio = () => {
     setLoading(true); setPendingOutput(null);
     try {
       const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>({
-        imageBase64: image,
+        ...(swatchCache[variant] ? { images: [image, swatchCache[variant]] } : { imageBase64: image }),
         action: "outfitter-studio",
+        editOptions,
         outfitter: {
           category, gender, variant, eyewear, headwear,
           mixMatch, mixTarget: mixMatch ? mixTarget : undefined,
@@ -574,6 +579,8 @@ const OutfitterStudio = () => {
           </div>
         )}
       </div>
+
+      <EditPromptControls options={editOptions} onChange={setEditOptions} action="outfitter-studio" isRtl={isRtl} disabled={loading} detail={isRtl ? variants.find((v) => v.id === variant)?.labelAr : variants.find((v) => v.id === variant)?.labelEn} />
 
       {/* Categories */}
       <div className="px-4 mt-5">

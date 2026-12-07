@@ -11,6 +11,8 @@ import { MULTI_IMAGE_MAX_DIM, optimizeStudioImage, SINGLE_IMAGE_MAX_DIM } from "
 import { invokePhotoEdit } from "@/lib/invokePhotoEdit";
 import RewardedAdModal from "@/components/studio/RewardedAdModal";
 import QuotaBadge from "@/components/studio/QuotaBadge";
+import EditPromptControls from "@/components/studio/EditPromptControls";
+import { defaultEditOptions, type EditOptions } from "../../supabase/functions/photo-edit/promptMatrix";
 import {
   CHARACTERS,
   ROLE_LABEL,
@@ -131,6 +133,7 @@ const AnimeStudio = () => {
   const [visibleHand, setVisibleHand] = useState<string>("auto");
   const [safeMode, setSafeMode] = useState(false);
   const [guardian, setGuardian] = useState<string>("none");
+  const [editOptions, setEditOptions] = useState<EditOptions>(defaultEditOptions("anime"));
 
   // Scene swap (put yourself inside an anime scene)
   const sceneInputRef = useRef<HTMLInputElement>(null);
@@ -171,6 +174,7 @@ const AnimeStudio = () => {
       const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>({
         imageBase64: image,
         action: "anime-studio",
+        editOptions,
         anime: {
           style, hero: hero || undefined, aura, hair, prop, guardian,
           heroText: activeChar
@@ -250,6 +254,7 @@ const AnimeStudio = () => {
       const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>({
         images: [sceneImage, image],
         action: "anime-scene-swap",
+        editOptions,
         sceneSwap: {
           targetHint: sceneTarget || undefined,
           characterName: heroLabel ? heroLabel.en : undefined,
@@ -685,6 +690,8 @@ const AnimeStudio = () => {
           </>
         )}
       </div>
+
+      <EditPromptControls options={editOptions} onChange={setEditOptions} action="anime-studio" isRtl={isRtl} disabled={loading || verifying} detail={isRtl ? STYLES.find((x) => x.id === style)?.labelAr : STYLES.find((x) => x.id === style)?.labelEn} />
 
       {/* CTA */}
       <div className="fixed bottom-0 inset-x-0 z-20 bg-card/95 backdrop-blur-xl border-t border-border" dir={isRtl ? "rtl" : "ltr"}>

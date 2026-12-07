@@ -13,6 +13,8 @@ import { invokePhotoEdit } from "@/lib/invokePhotoEdit";
 import RewardedAdModal from "@/components/studio/RewardedAdModal";
 import QuotaBadge from "@/components/studio/QuotaBadge";
 import { Button } from "@/components/ui/button";
+import EditPromptControls from "@/components/studio/EditPromptControls";
+import { defaultEditOptions, type EditOptions } from "../../supabase/functions/photo-edit/promptMatrix";
 
 const StudioToolPage = () => {
   const navigate = useNavigate();
@@ -28,6 +30,7 @@ const StudioToolPage = () => {
   const [loading, setLoading] = useState(false);
   const [adOpen, setAdOpen] = useState(false);
   const [pendingRun, setPendingRun] = useState<string | null>(null);
+  const [editOptions, setEditOptions] = useState<EditOptions>(defaultEditOptions("composite"));
   const [remaining, setRemaining] = useState<number>(tool ? getRemaining(tool.id as StudioToolId) : 0);
 
   useEffect(() => {
@@ -69,7 +72,10 @@ const StudioToolPage = () => {
     }
   };
 
-  const removeAt = (i: number) => setImages((prev) => prev.filter((_, idx) => idx !== i));
+  const removeAt = (i: number) => {
+    setImages((prev) => prev.filter((_, idx) => idx !== i));
+    setEditOptions((o) => ({ ...o, anchorIndex: o.anchorIndex === i ? 0 : o.anchorIndex > i ? o.anchorIndex - 1 : o.anchorIndex }));
+  };
 
   const reallyRun = async (action: string) => {
     setLoading(true);
@@ -77,6 +83,7 @@ const StudioToolPage = () => {
       const body: Record<string, unknown> = { action };
       if (images.length === 1) body.imageBase64 = images[0];
       else body.images = images;
+      if (action === "smart-blender") body.editOptions = { ...editOptions, anchorIndex: Math.min(editOptions.anchorIndex, images.length - 1) };
 
       const { data, error: apiErr } = await invokePhotoEdit<{ imageUrl?: string }>(body, isRtl);
       if (apiErr) {
@@ -225,6 +232,10 @@ const StudioToolPage = () => {
           })}
         </div>
       </div>
+
+      {tool.action === "smart-blender" && (
+        <EditPromptControls options={editOptions} onChange={setEditOptions} action="smart-blender" isRtl={isRtl} disabled={loading} imageCount={images.length} />
+      )}
 
       {/* Output preview */}
       {(output || loading) && (

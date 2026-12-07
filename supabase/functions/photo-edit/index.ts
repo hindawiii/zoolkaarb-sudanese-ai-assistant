@@ -3,6 +3,7 @@ import { GatewayError, generateChatCompletion } from "npm:@lovable.dev/ai-gatewa
 import { corsHeaders, gatewaySdkError, readBody } from "../_shared/request.ts";
 import { z } from "npm:zod@3.25.76";
 import { isPhotoEditAction } from "./actions.ts";
+import { allowedGoals, compileEditPrompt, defaultEditOptions, type EditOptions } from "./promptMatrix.ts";
 
 const PROMPTS: Record<string, string> = {
   "remove-bg":
@@ -287,7 +288,7 @@ const buildOutfitterPrompt = (p: {
 
   return [
     "Photorealistic outfit replacement with strict pose preservation (ControlNet-style hard constraint).",
-    "MANDATORY: Preserve the subject's facial identity, skin tone, hair (unless headwear is added), exact body pose, head tilt, hand positions, and background 100%.",
+    "MANDATORY: Preserve the subject's hair (unless headwear is added), exact body pose, head tilt, hand positions, and background.",
     poseHint,
     framingRule,
     variantPrompt,
@@ -391,7 +392,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   try {
-    const { imageBase64, images, action, anime, outfitter, sceneSwap } = await readBody(
+    const { imageBase64, images, action, anime, outfitter, sceneSwap, editOptions } = await readBody(
       req,
       z.object({
         imageBase64: z.string().max(MAX_SINGLE_IMAGE_CHARS).optional(),
@@ -400,6 +401,7 @@ Deno.serve(async (req) => {
         anime: z.record(z.union([z.string().max(5000), z.boolean()])).optional(),
         outfitter: z.record(z.union([z.string().max(100), z.boolean()])).optional(),
         sceneSwap: z.object({ targetHint: z.string().max(1000).optional(), characterName: z.string().max(200).optional() }).optional(),
+        editOptions: z.object({ preserveFace: z.boolean(), preserveAge: z.boolean(), preserveSkin: z.boolean(), goal: z.enum(["composite", "background", "lighting", "outfit", "anime"]), anchorIndex: z.number().int().min(0).max(3) }).optional(),
       }),
     );
     if (!isPhotoEditAction(action)) {
@@ -472,6 +474,14 @@ Deno.serve(async (req) => {
     }
     if (action === "outfitter-studio") {
       prompt = buildOutfitterPrompt(outfitter ?? {});
+    }
+    const guidedActions = ["smart-blender", "outfitter-studio", "anime-studio", "anime-scene-swap"];
+    if (prompt && guidedActions.includes(action)) {
+      const options: EditOptions = editOptions ?? defaultEditOptions(allowedGoals(action)[0]);
+      if (!allowedGoals(action).includes(options.goal) || options.anchorIndex >= Math.max(imageList.length, 1) || (action !== "smart-blender" && options.anchorIndex !== 0)) {
+        return new Response(JSON.stringify({ error: "خيارات التعديل غير صالحة / Invalid edit options", code: "INVALID_REQUEST" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+      prompt = `${compileEditPrompt(options, action, imageList.length)}\n\nREQUESTED EDIT:\n${prompt}`;
     }
     if (!prompt) {
       return new Response(JSON.stringify({ error: `Unknown action: ${action}` }), {

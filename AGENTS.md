@@ -16,3 +16,5 @@
 - Show voice presets independently of recording state; draw recording previews from actual audio buffers and label converted playback with the preset used for that render, not the current selection.
 - Apply card depth through the shared depth-card class, animating the independent `translate` property so press-scale feedback still works and reduced-motion disables it.
 - Downscale and JPEG-optimize studio uploads on the client before invoking photo-edit, and route photo-edit through `@lovable.dev/ai-gateway` with structured error codes (402, 429, 422, 400, 5xx) parsed by a shared client helper so failures never silently deduct app credits or loop retries.
+
+- Compile guided identity and edit constraints on the server from validated options; clients may display the same compiler output but never send free-form prompt text.
