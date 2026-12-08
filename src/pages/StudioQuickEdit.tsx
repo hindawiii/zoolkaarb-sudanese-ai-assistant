@@ -38,6 +38,9 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "@/hooks/use-toast";
 import { useUser } from "@/store/userStore";
 import ZoomPanViewer from "@/components/studio/ZoomPanViewer";
+import SignatureControls from "@/components/studio/SignatureControls";
+import { useRasmaSignature } from "@/hooks/useRasmaSignature";
+import { inpaint, cloneOffset } from "@/lib/inpaint";
 
 
 /* ============================================================
@@ -45,77 +48,39 @@ import ZoomPanViewer from "@/components/studio/ZoomPanViewer";
    ============================================================ */
 
 type ToolId =
-  | "recolor"
-  | "background"
-  | "eraser"
-  | "textify"
-  | "crop"
-  | "free-crop"
-  | "shape-crop"
-  | "perspective"
-  | "resize"
-  | "flip-rotate"
-  | "straighten"
-  | "ai-enhance"
-  | "ai-expand"
-  | "ai-replace"
-  | "clone"
-  | "dispersion"
-  | "curves"
-  | "adjust"
-  | "enhance"
-  | "stretch"
-  | "motion"
-  | "tilt-shift"
-  | "remove-bg"
-  | "sharpen"
-  | "vignette"
-  | "grain"
-  | "warmth";
+  | "recolor" | "background" | "eraser" | "crop" | "perspective" | "resize" | "flip-rotate"
+  | "straighten" | "clone" | "dispersion" | "curves" | "adjust" | "motion" | "tilt-shift"
+  | "remove-bg" | "sharpen" | "vignette" | "grain" | "warmth";
 
-type ToolCat = "bg" | "cut" | "ai" | "color" | "geo" | "fx";
+type ToolCat = "geo" | "retouch" | "color" | "fx";
 
 const TOOLS: { id: ToolId; ar: string; en: string; icon: typeof Palette; cat: ToolCat }[] = [
-  // Background & Cutting
-  { id: "remove-bg", ar: "إزالة الخلفية", en: "Remove BG", icon: Scissors, cat: "bg" },
-  { id: "background", ar: "خلفية جديدة", en: "Background", icon: Mountain, cat: "bg" },
-  { id: "eraser", ar: "إزالة عنصر", en: "Object Erase", icon: Eraser, cat: "bg" },
-  { id: "ai-replace", ar: "تبديل ذكي", en: "AI Replace", icon: Wand2, cat: "bg" },
-  { id: "clone", ar: "استنساخ", en: "Clone", icon: Copy, cat: "bg" },
-  // Crop & Geometry
   { id: "crop", ar: "قص", en: "Crop", icon: Crop, cat: "geo" },
-  { id: "free-crop", ar: "قص حر", en: "Free Crop", icon: Scan, cat: "geo" },
-  { id: "shape-crop", ar: "قص الأشكال", en: "Shape Crop", icon: Triangle, cat: "geo" },
-  { id: "perspective", ar: "منظور", en: "Perspective", icon: Move, cat: "geo" },
-  { id: "resize", ar: "تعديل الحجم", en: "Resize", icon: Square, cat: "geo" },
   { id: "flip-rotate", ar: "تدوير/عكس", en: "Flip/Rotate", icon: FlipHorizontal, cat: "geo" },
   { id: "straighten", ar: "تسوية الميلان", en: "Straighten", icon: RotateCcw, cat: "geo" },
-  { id: "stretch", ar: "تمطيط", en: "Stretch", icon: Maximize2, cat: "geo" },
-  // AI & Enhance
-  { id: "ai-enhance", ar: "تحسين ذكي", en: "AI Enhance", icon: Sparkles, cat: "ai" },
-  { id: "ai-expand", ar: "توسيع ذكي", en: "AI Expand", icon: Maximize2, cat: "ai" },
-  { id: "enhance", ar: "تلوين ذكي", en: "Enhance", icon: Zap, cat: "ai" },
-  { id: "sharpen", ar: "شحذ", en: "Sharpen", icon: Focus, cat: "ai" },
-  // Color
-  { id: "recolor", ar: "تلوين", en: "Recolor", icon: Palette, cat: "color" },
+  { id: "perspective", ar: "منظور", en: "Perspective", icon: Move, cat: "geo" },
+  { id: "resize", ar: "الحجم", en: "Resize", icon: Square, cat: "geo" },
+  { id: "eraser", ar: "ممحاة ذكية", en: "Smart Erase", icon: Eraser, cat: "retouch" },
+  { id: "clone", ar: "ختم النسيج", en: "Clone Stamp", icon: Copy, cat: "retouch" },
+  { id: "remove-bg", ar: "إزالة الخلفية", en: "Remove BG", icon: Scissors, cat: "retouch" },
+  { id: "background", ar: "خلفية جديدة", en: "Background", icon: Mountain, cat: "retouch" },
+  { id: "adjust", ar: "ضبط وتحسين", en: "Adjust", icon: Sun, cat: "color" },
   { id: "warmth", ar: "حرارة اللون", en: "Warmth", icon: Thermometer, cat: "color" },
   { id: "curves", ar: "منحنيات", en: "Curves", icon: Sliders, cat: "color" },
-  { id: "adjust", ar: "ضبط", en: "Adjust", icon: Sun, cat: "color" },
-  // FX
+  { id: "recolor", ar: "تلوين", en: "Recolor", icon: Palette, cat: "color" },
+  { id: "sharpen", ar: "شحذ", en: "Sharpen", icon: Focus, cat: "fx" },
   { id: "vignette", ar: "فينييت", en: "Vignette", icon: CircleDot, cat: "fx" },
   { id: "grain", ar: "حبيبات", en: "Grain", icon: Droplet, cat: "fx" },
   { id: "tilt-shift", ar: "عزل العدسة", en: "Tilt Shift", icon: Aperture, cat: "fx" },
   { id: "motion", ar: "حركة", en: "Motion", icon: Activity, cat: "fx" },
   { id: "dispersion", ar: "تشتيت", en: "Dispersion", icon: Stars, cat: "fx" },
-  { id: "textify", ar: "نص ASCII", en: "Textify", icon: Type, cat: "fx" },
 ];
 
-const CATEGORIES: { id: ToolCat; ar: string; en: string }[] = [
-  { id: "bg", ar: "الخلفية والقص", en: "Background & Cut" },
-  { id: "geo", ar: "الأبعاد والقص", en: "Crop & Geometry" },
-  { id: "ai", ar: "الذكاء الاصطناعي", en: "AI & Enhance" },
-  { id: "color", ar: "الألوان", en: "Color" },
-  { id: "fx", ar: "المؤثرات", en: "Effects" },
+const CATEGORIES: { id: ToolCat; ar: string; en: string; icon: typeof Palette }[] = [
+  { id: "geo", ar: "القص والهندسة", en: "Crop & Geometry", icon: Crop },
+  { id: "retouch", ar: "الرتوش والممحاة", en: "Retouch & Erase", icon: Eraser },
+  { id: "color", ar: "الألوان والإضاءة", en: "Color & Light", icon: Sun },
+  { id: "fx", ar: "الفلاتر والعدسة", en: "Filters & Lens", icon: Aperture },
 ];
 
 const COLOR_PRESETS = [
@@ -411,42 +376,6 @@ const warmthImage = async (src: string, temp: number): Promise<string> => {
   return c.toDataURL("image/png");
 };
 
-const textifyImage = async (src: string, color: string): Promise<string> => {
-  const img = await loadImage(src);
-  const targetCols = 140;
-  const aspectChar = 0.5;
-  const scale = targetCols / img.naturalWidth;
-  const cols = targetCols;
-  const rows = Math.max(1, Math.floor(img.naturalHeight * scale * aspectChar));
-  const c = makeCanvas(cols, rows);
-  const ctx = c.getContext("2d")!;
-  ctx.drawImage(img, 0, 0, cols, rows);
-  const data = ctx.getImageData(0, 0, cols, rows).data;
-  const ramp = "@%#*+=-:. ";
-  const lines: string[] = [];
-  for (let y = 0; y < rows; y++) {
-    let line = "";
-    for (let x = 0; x < cols; x++) {
-      const i = (y * cols + x) * 4;
-      const lum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
-      line += ramp[Math.min(ramp.length - 1, Math.floor(lum * (ramp.length - 1)))];
-    }
-    lines.push(line);
-  }
-  const fontSize = 8;
-  const out = makeCanvas(Math.round(cols * fontSize * 0.6), rows * fontSize);
-  const octx = out.getContext("2d")!;
-  octx.fillStyle = color === "#ffffff" ? "#000000" : "#ffffff";
-  octx.fillRect(0, 0, out.width, out.height);
-  octx.fillStyle = color;
-  octx.font = `${fontSize}px monospace`;
-  octx.textBaseline = "top";
-  lines.forEach((ln, i) => octx.fillText(ln, 0, i * fontSize));
-  return out.toDataURL("image/png");
-};
-
-/* ---------- New algorithms ---------- */
-
 const aiEnhance = async (src: string): Promise<string> => {
   const img = await loadImage(src);
   const c = makeCanvas(img.naturalWidth, img.naturalHeight);
@@ -469,27 +398,6 @@ const aiEnhance = async (src: string): Promise<string> => {
     d.data[i + 2] = Math.min(255, Math.max(0, ((d.data[i + 2] - min) * 255) / range));
   }
   ctx.putImageData(d, 0, 0);
-  return c.toDataURL("image/png");
-};
-
-const aiExpand = async (src: string, padPct: number): Promise<string> => {
-  const img = await loadImage(src);
-  const w = img.naturalWidth;
-  const h = img.naturalHeight;
-  const pad = Math.round(Math.min(w, h) * (padPct / 100));
-  const nw = w + pad * 2;
-  const nh = h + pad * 2;
-  const c = makeCanvas(nw, nh);
-  const ctx = c.getContext("2d")!;
-  // Outpaint by stretching/mirroring edges with blur
-  (ctx as any).filter = "blur(40px) saturate(1.1)";
-  // top, bottom, left, right strips
-  ctx.drawImage(img, 0, 0, w, h, -pad, -pad, nw, pad + 30); // top
-  ctx.drawImage(img, 0, 0, w, h, -pad, h, nw, pad + 30); // bottom
-  ctx.drawImage(img, 0, 0, w, h, -pad, -pad, pad + 30, nh); // left
-  ctx.drawImage(img, 0, 0, w, h, w, -pad, pad + 30, nh); // right
-  (ctx as any).filter = "none";
-  ctx.drawImage(img, pad, pad);
   return c.toDataURL("image/png");
 };
 
@@ -621,15 +529,6 @@ const resizeImage = async (src: string, scalePct: number): Promise<string> => {
   return c.toDataURL("image/png");
 };
 
-const stretchImage = async (src: string, sx: number, sy: number): Promise<string> => {
-  const img = await loadImage(src);
-  const w = Math.max(16, Math.round((img.naturalWidth * sx) / 100));
-  const h = Math.max(16, Math.round((img.naturalHeight * sy) / 100));
-  const c = makeCanvas(w, h);
-  c.getContext("2d")!.drawImage(img, 0, 0, w, h);
-  return c.toDataURL("image/png");
-};
-
 const perspectiveTilt = async (src: string, amount: number): Promise<string> => {
   const img = await loadImage(src);
   const w = img.naturalWidth;
@@ -728,9 +627,6 @@ const curvesImage = async (src: string, gamma: number): Promise<string> => {
   return c.toDataURL("image/png");
 };
 
-const enhanceColors = async (src: string): Promise<string> =>
-  adjustImage(src, 105, 115, 130);
-
 const shapeCrop = async (src: string, shape: "circle" | "triangle" | "rounded" | "star"): Promise<string> => {
   const img = await loadImage(src);
   const w = img.naturalWidth;
@@ -795,15 +691,17 @@ const ZoolProToolsHub = () => {
   const [history, setHistory] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeTool, setActiveTool] = useState<ToolId | null>(null);
+  const [activeCat, setActiveCat] = useState<ToolCat>("geo");
+  const [cropShape, setCropShape] = useState<"rect" | "circle" | "rounded" | "triangle" | "star">("rect");
+  const [settingSource, setSettingSource] = useState(false);
+  const [cloneSource, setCloneSource] = useState<{ x: number; y: number } | null>(null);
+  const { signatureOptions, setSignatureOptions, signedOutput, signatureError } = useRasmaSignature(currentImage);
 
   // Tool-specific state
   const [color, setColor] = useState("#D4AF37");
-  const [textColor, setTextColor] = useState("#D4AF37");
   const [aspect, setAspect] = useState(0);
   const [crop, setCrop] = useState({ x: 10, y: 10, w: 80, h: 80 });
   const [resizePct, setResizePct] = useState(100);
-  const [stretchX, setStretchX] = useState(100);
-  const [stretchY, setStretchY] = useState(100);
   const [perspectiveAmt, setPerspectiveAmt] = useState(20);
   const [motionAmt, setMotionAmt] = useState(20);
   const [motionAngle, setMotionAngle] = useState(0);
@@ -813,7 +711,6 @@ const ZoolProToolsHub = () => {
   const [contrast, setContrast] = useState(100);
   const [saturation, setSaturation] = useState(100);
   const [gamma, setGamma] = useState(100);
-  const [expandPct, setExpandPct] = useState(20);
   const [dispDir, setDispDir] = useState<"right" | "left" | "up" | "down">("right");
   const [dispAmt, setDispAmt] = useState(40);
   const [sharpenAmt, setSharpenAmt] = useState(60);
@@ -822,7 +719,6 @@ const ZoolProToolsHub = () => {
   const [warmthAmt, setWarmthAmt] = useState(0);
   const [featherAmt, setFeatherAmt] = useState(2);
   const [straightenAngle, setStraightenAngle] = useState(0);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [rbgMode, setRbgMode] = useState<"auto" | "brush">("auto");
 
   // Eraser / Replace / Clone shared state
@@ -832,9 +728,14 @@ const ZoolProToolsHub = () => {
     painting: false,
     mask: null,
     cloneOffset: { x: 80, y: 80 },
-  });
+    strokeStarted: false,
+  } as { painting: boolean; mask: HTMLCanvasElement | null; cloneOffset: { x: number; y: number }; strokeStarted?: boolean });
 
   const cropImgRef = useRef<HTMLImageElement>(null);
+  const imgNaturalWidth = useRef(1);
+  useEffect(() => {
+    if (currentImage) loadImage(currentImage).then((img) => { imgNaturalWidth.current = img.naturalWidth; });
+  }, [currentImage]);
 
   /* ---------- File handling ---------- */
   const handleFile = async (file: File) => {
@@ -877,7 +778,7 @@ const ZoolProToolsHub = () => {
 
   /* ---------- Paint canvas setup (eraser / ai-replace / clone / remove-bg brush) ---------- */
   const isPaintToolFor = (t: ToolId | null) =>
-    t === "eraser" || t === "ai-replace" || t === "clone" || (t === "remove-bg" && rbgMode === "brush");
+    t === "eraser" || t === "clone" || (t === "remove-bg" && rbgMode === "brush");
   useEffect(() => {
     if (!isPaintToolFor(activeTool) || !currentImage) return;
     const canvas = paintCanvasRef.current;
@@ -891,6 +792,8 @@ const ZoolProToolsHub = () => {
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       const mask = makeCanvas(canvas.width, canvas.height);
       paintState.current.mask = mask;
+      paintState.current.strokeStarted = false;
+      if (cloneSource) drawCrosshair(cloneSource);
     });
   }, [activeTool, currentImage, rbgMode]);
 
@@ -900,7 +803,37 @@ const ZoolProToolsHub = () => {
     return { x: ((e.clientX - r.left) * c.width) / r.width, y: ((e.clientY - r.top) * c.height) / r.height };
   };
 
+  const drawCrosshair = (pt: { x: number; y: number }) => {
+    const ctx = paintCanvasRef.current?.getContext("2d");
+    if (!ctx) return;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,0.95)";
+    ctx.lineWidth = 2;
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.shadowBlur = 3;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 10, 0, Math.PI * 2);
+    ctx.moveTo(pt.x - 16, pt.y); ctx.lineTo(pt.x + 16, pt.y);
+    ctx.moveTo(pt.x, pt.y - 16); ctx.lineTo(pt.x, pt.y + 16);
+    ctx.stroke();
+    ctx.restore();
+  };
+
   const onPaintDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activeTool === "clone") {
+      const pt = paintPos(e);
+      if (settingSource || !cloneSource) {
+        setCloneSource(pt);
+        setSettingSource(false);
+        drawCrosshair(pt);
+        return;
+      }
+      if (!paintState.current.strokeStarted) {
+        const c = paintCanvasRef.current!;
+        paintState.current.cloneOffset = cloneOffset(cloneSource, pt, imgNaturalWidth.current / c.width);
+        paintState.current.strokeStarted = true;
+      }
+    }
     paintState.current.painting = true;
     onPaintMove(e);
   };
@@ -923,7 +856,7 @@ const ZoolProToolsHub = () => {
     paintState.current.painting = false;
   };
 
-  const applyMaskedFill = async (mode: "blur" | "clone") => {
+  const applyMaskedFill = async (mode: "inpaint" | "clone") => {
     if (!currentImage || !paintState.current.mask) return;
     setLoading(true);
     try {
@@ -940,10 +873,25 @@ const ZoolProToolsHub = () => {
 
       const src = makeCanvas(w, h);
       const sctx = src.getContext("2d")!;
-      if (mode === "blur") {
-        (sctx as any).filter = "blur(28px)";
-        sctx.drawImage(img, 0, 0);
-        (sctx as any).filter = "none";
+      if (mode === "inpaint") {
+        const base = octx.getImageData(0, 0, w, h);
+        const bin = new Uint8Array(w * h);
+        for (let i = 0; i < bin.length; i++) bin[i] = maskData[i * 4 + 3] > 10 ? 1 : 0;
+        // Grow the selection slightly so logo edges/halos are fully removed.
+        const grown = new Uint8Array(bin);
+        const g = Math.max(2, Math.round(w / 400));
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          if (!bin[y * w + x]) continue;
+          for (let dy = -g; dy <= g; dy++) for (let dx = -g; dx <= g; dx++) {
+            const xx = x + dx, yy = y + dy;
+            if (xx >= 0 && yy >= 0 && xx < w && yy < h) grown[yy * w + xx] = 1;
+          }
+        }
+        base.data.set(inpaint(base.data, w, h, grown));
+        octx.putImageData(base, 0, 0);
+        apply(out.toDataURL("image/png"));
+        toast({ title: isRtl ? "تم المحو بنظافة" : "Erased cleanly" });
+        return;
       } else {
         // Clone: shift the source by offset
         const dx = paintState.current.cloneOffset.x;
@@ -963,6 +911,7 @@ const ZoolProToolsHub = () => {
       }
       octx.putImageData(dstData, 0, 0);
       apply(out.toDataURL("image/png"));
+      setCloneSource(null);
       toast({ title: isRtl ? "تم" : "Done!" });
     } catch {
       toast({ title: isRtl ? "ما زبط" : "Failed", variant: "destructive" });
@@ -973,6 +922,7 @@ const ZoolProToolsHub = () => {
 
   /* ---------- Crop ---------- */
   const applyCrop = async (freeMode: boolean) => {
+    if (cropShape !== "rect") return withProgress(() => shapeCrop(currentImage!, cropShape));
     if (!currentImage) return;
     setLoading(true);
     try {
@@ -1007,12 +957,12 @@ const ZoolProToolsHub = () => {
 
   const activeMeta = TOOLS.find((t) => t.id === activeTool);
   const isPaintTool = isPaintToolFor(activeTool);
-  const isCropTool = activeTool === "crop" || activeTool === "free-crop";
+  const isCropTool = activeTool === "crop";
 
   /* ============================================================ */
   return (
     <div
-      className={`min-h-screen bg-background max-w-md mx-auto relative pb-24 ${currentImage ? (isRtl ? "pr-[142px]" : "pl-[142px]") : ""}`}
+      className={`min-h-screen bg-background max-w-md mx-auto relative ${currentImage ? "pb-44" : "pb-10"}`}
       dir={isRtl ? "rtl" : "ltr"}
       style={{
         backgroundImage: "radial-gradient(ellipse at top, hsl(var(--gold) / 0.08), transparent 60%)",
@@ -1050,13 +1000,13 @@ const ZoolProToolsHub = () => {
       />
 
       {!currentImage ? (
-        <div className="px-5 mt-10">
+        <div className="px-5 mt-6">
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="w-full aspect-square rounded-3xl border-2 border-dashed border-gold/40 bg-card/40 backdrop-blur-xl flex flex-col items-center justify-center gap-4 active:scale-[0.98] transition-transform"
+            className="w-full min-h-[120px] rounded-3xl border-2 border-dashed border-gold/40 bg-card/40 backdrop-blur-xl flex flex-col items-center justify-center gap-2 py-5 active:scale-[0.98] transition-transform"
           >
-            <div className="w-16 h-16 rounded-2xl gradient-gold flex items-center justify-center">
-              <Upload className="w-7 h-7 text-primary-foreground" />
+            <div className="w-11 h-11 rounded-2xl gradient-gold flex items-center justify-center">
+              <Upload className="w-5 h-5 text-primary-foreground" />
             </div>
             <p className="text-base font-bold font-cairo text-foreground px-6 text-center">
               {isRtl ? "ارفع صورة لتبدأ" : "Upload a photo to start"}
@@ -1067,8 +1017,8 @@ const ZoolProToolsHub = () => {
           </button>
         </div>
       ) : (
-        <div className="px-3 mt-3">
-          <div className="relative rounded-2xl overflow-hidden border border-gold/20 bg-black/40 min-h-[280px] flex items-center justify-center">
+        <div className="px-2 mt-2">
+          <div className="relative rounded-2xl overflow-hidden border border-gold/20 bg-black/40 min-h-[52vh] flex items-center justify-center">
             {isCropTool ? (
               <div className="relative w-full">
                 <img ref={cropImgRef} src={currentImage} alt="" className="w-full h-auto block select-none" />
@@ -1115,13 +1065,17 @@ const ZoolProToolsHub = () => {
               {isRtl ? "تراجع" : "Undo"}
             </button>
             <a
-              href={currentImage}
+              href={signedOutput ?? undefined}
               download="rasma.png"
-              className="flex-1 py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 font-cairo"
+              aria-disabled={!signedOutput}
+              className={`flex-1 py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 font-cairo ${signedOutput ? "" : "opacity-50 pointer-events-none"}`}
             >
               <Download className="w-3.5 h-3.5" />
               {isRtl ? "حفظ" : "Save"}
             </a>
+          </div>
+          <div className="-mx-4">
+            <SignatureControls options={signatureOptions} onChange={setSignatureOptions} isRtl={isRtl} disabled={loading} error={signatureError} />
           </div>
 
           {/* Active tool panel */}
@@ -1226,23 +1180,31 @@ const ZoolProToolsHub = () => {
                 </div>
               )}
 
-              {(activeTool === "eraser" || activeTool === "ai-replace" || activeTool === "clone") && (
-                <div className="space-y-3">
+              {(activeTool === "eraser" || activeTool === "clone") && (
+                <div className="space-y-2.5">
                   <div className="flex items-center gap-3">
-                    <span className="text-[10px] font-cairo text-muted-foreground">{isRtl ? "حجم الفرشاة" : "Brush"}</span>
+                    <span className="text-[11px] font-cairo text-muted-foreground">{isRtl ? "حجم الفرشاة" : "Brush"}</span>
                     <input type="range" min={10} max={120} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} className="flex-1 accent-[hsl(var(--gold))]" />
-                    <span className="text-[10px] font-cairo text-foreground w-6 text-end">{brushSize}</span>
+                    <span className="text-[11px] font-cairo text-foreground w-6 text-end">{brushSize}</span>
                   </div>
+                  {activeTool === "clone" && (
+                    <button onClick={() => setSettingSource(true)} className={`w-full py-2 rounded-xl border text-xs font-cairo ${settingSource || !cloneSource ? "border-gold bg-gold/15 text-gold" : "border-border bg-background/50 text-foreground"}`}>
+                      {settingSource || !cloneSource
+                        ? (isRtl ? "المس الصورة لتحديد مصدر النسيج ⊕" : "Tap the image to set the source ⊕")
+                        : (isRtl ? "تغيير نقطة المصدر" : "Change source point")}
+                    </button>
+                  )}
                   <button
-                    onClick={() => applyMaskedFill(activeTool === "clone" ? "clone" : "blur")}
-                    className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95"
+                    onClick={() => applyMaskedFill(activeTool === "clone" ? "clone" : "inpaint")}
+                    disabled={activeTool === "clone" && !cloneSource}
+                    className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95 disabled:opacity-40"
                   >
-                    {activeTool === "eraser" && (isRtl ? "إزالة العنصر" : "Remove object")}
-                    {activeTool === "ai-replace" && (isRtl ? "تبديل ذكي" : "AI replace")}
-                    {activeTool === "clone" && (isRtl ? "استنساخ المنطقة" : "Clone area")}
+                    {activeTool === "eraser" ? (isRtl ? "امحُ المنطقة المحددة" : "Erase selection") : (isRtl ? "طبّق الختم" : "Apply clone")}
                   </button>
-                  <p className="text-[10px] text-muted-foreground font-cairo text-center">
-                    {isRtl ? "ارسم على المنطقة المستهدفة" : "Paint over the target area"}
+                  <p className="text-[11px] text-muted-foreground font-cairo text-center">
+                    {activeTool === "eraser"
+                      ? (isRtl ? "لوّن فوق اللوجو أو النص وسيُعاد بناء الخلفية من محيطه" : "Paint over a logo or text; the background is rebuilt from its surroundings")
+                      : (isRtl ? "حدد المصدر ثم لوّن فوق المنطقة المراد تغطيتها" : "Set a source, then paint over the area to cover")}
                   </p>
                 </div>
               )}
@@ -1300,26 +1262,14 @@ const ZoolProToolsHub = () => {
               )}
 
 
-              {activeTool === "textify" && (
-                <div className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => setTextColor("#ffffff")} className={`flex-1 py-2 rounded-xl border text-xs font-cairo ${textColor === "#ffffff" ? "border-gold bg-gold/10" : "border-border bg-background/50"}`}>
-                      {isRtl ? "أبيض" : "White"}
-                    </button>
-                    <button onClick={() => setTextColor("#000000")} className={`flex-1 py-2 rounded-xl border text-xs font-cairo ${textColor === "#000000" ? "border-gold bg-gold/10" : "border-border bg-background/50"}`}>
-                      {isRtl ? "أسود" : "Black"}
-                    </button>
-                    <input type="color" value={textColor} onChange={(e) => setTextColor(e.target.value)} className="w-12 h-10 rounded-lg cursor-pointer bg-transparent border border-border" />
-                  </div>
-                  <button onClick={() => withProgress(() => textifyImage(currentImage, textColor))} className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95">
-                    {isRtl ? "حوّل لـ ASCII" : "Convert to ASCII"}
-                  </button>
-                </div>
-              )}
-
               {isCropTool && (
                 <div className="space-y-3">
-                  {activeTool === "crop" && (
+                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                    {([["rect", isRtl ? "مستطيل" : "Rect"], ["circle", isRtl ? "دائرة" : "Circle"], ["rounded", isRtl ? "مستدير" : "Rounded"], ["triangle", isRtl ? "مثلث" : "Triangle"], ["star", isRtl ? "نجمة" : "Star"]] as const).map(([k, label]) => (
+                      <button key={k} onClick={() => setCropShape(k)} className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-cairo border ${cropShape === k ? "border-gold bg-gold/15 text-gold" : "border-border text-foreground bg-background/50"}`}>{label}</button>
+                    ))}
+                  </div>
+                  {cropShape === "rect" && (
                     <div className="flex flex-wrap gap-2">
                       {ASPECT_RATIOS.map((a) => (
                         <button key={a.label} onClick={() => setAspect(a.value)} className={`px-3 py-1.5 rounded-full text-[10px] font-cairo border ${aspect === a.value ? "border-gold bg-gold/15 text-gold" : "border-border text-foreground bg-background/50"}`}>
@@ -1328,28 +1278,18 @@ const ZoolProToolsHub = () => {
                       ))}
                     </div>
                   )}
-                  <div className="grid grid-cols-2 gap-2">
+                  {cropShape === "rect" && <div className="grid grid-cols-2 gap-2">
                     {(["x", "y", "w", "h"] as const).map((k) => (
                       <label key={k} className="text-[10px] font-cairo text-muted-foreground flex items-center gap-2">
                         <span className="uppercase w-4">{k}</span>
                         <input type="range" min={0} max={100} value={crop[k]} onChange={(e) => setCrop((c) => ({ ...c, [k]: Math.min(100, Math.max(0, Number(e.target.value))) }))} className="flex-1 accent-[hsl(var(--gold))]" />
                       </label>
                     ))}
-                  </div>
-                  <button onClick={() => applyCrop(activeTool === "free-crop")} className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95 flex items-center justify-center gap-1">
+                  </div>}
+                  <button onClick={() => applyCrop(aspect === 0)} className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95 flex items-center justify-center gap-1">
                     <Check className="w-4 h-4" />
                     {isRtl ? "طبّق القص" : "Apply crop"}
                   </button>
-                </div>
-              )}
-
-              {activeTool === "shape-crop" && (
-                <div className="grid grid-cols-4 gap-2">
-                  {(["circle", "rounded", "triangle", "star"] as const).map((s) => (
-                    <button key={s} onClick={() => withProgress(() => shapeCrop(currentImage, s))} className="py-3 rounded-xl border border-gold/30 bg-background/60 text-[11px] font-cairo text-foreground active:scale-95 capitalize">
-                      {s}
-                    </button>
-                  ))}
                 </div>
               )}
 
@@ -1417,25 +1357,6 @@ const ZoolProToolsHub = () => {
                 </div>
               )}
 
-              {activeTool === "ai-enhance" && (
-                <button onClick={() => withProgress(() => aiEnhance(currentImage))} className="w-full py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95">
-                  {isRtl ? "حسّن تلقائياً" : "Auto enhance"}
-                </button>
-              )}
-
-              {activeTool === "ai-expand" && (
-                <div className="space-y-3">
-                  <label className="text-[10px] font-cairo text-muted-foreground flex items-center gap-2">
-                    <span className="w-12">{isRtl ? "توسيع %" : "Pad %"}</span>
-                    <input type="range" min={5} max={60} value={expandPct} onChange={(e) => setExpandPct(Number(e.target.value))} className="flex-1 accent-[hsl(var(--gold))]" />
-                    <span className="w-10 text-end text-foreground">{expandPct}%</span>
-                  </label>
-                  <button onClick={() => withProgress(() => aiExpand(currentImage, expandPct))} className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95">
-                    {isRtl ? "وسّع الكانفس" : "Expand canvas"}
-                  </button>
-                </div>
-              )}
-
               {activeTool === "dispersion" && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-4 gap-1">
@@ -1471,43 +1392,22 @@ const ZoolProToolsHub = () => {
 
               {activeTool === "adjust" && (
                 <div className="space-y-2">
+                  <button onClick={() => withProgress(() => aiEnhance(currentImage))} className="w-full py-2 rounded-xl border border-gold/40 bg-gold/10 text-gold text-xs font-semibold font-cairo active:scale-95 flex items-center justify-center gap-1.5">
+                    <Wand2 className="w-3.5 h-3.5" />{isRtl ? "تحسين تلقائي بلمسة" : "Auto enhance"}
+                  </button>
                   {([
-                    ["B", brightness, setBrightness],
-                    ["C", contrast, setContrast],
-                    ["S", saturation, setSaturation],
+                    [isRtl ? "سطوع" : "Light", brightness, setBrightness],
+                    [isRtl ? "تباين" : "Contrast", contrast, setContrast],
+                    [isRtl ? "تشبع" : "Saturation", saturation, setSaturation],
                   ] as const).map(([k, v, set]) => (
                     <label key={k} className="text-[10px] font-cairo text-muted-foreground flex items-center gap-2">
-                      <span className="w-4 text-foreground">{k}</span>
+                      <span className="w-14 text-foreground">{k}</span>
                       <input type="range" min={0} max={200} value={v} onChange={(e) => set(Number(e.target.value))} className="flex-1 accent-[hsl(var(--gold))]" />
                       <span className="w-10 text-end text-foreground">{v}%</span>
                     </label>
                   ))}
                   <button onClick={() => withProgress(() => adjustImage(currentImage, brightness, contrast, saturation))} className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95">
                     {isRtl ? "طبّق الضبط" : "Apply adjust"}
-                  </button>
-                </div>
-              )}
-
-              {activeTool === "enhance" && (
-                <button onClick={() => withProgress(() => enhanceColors(currentImage))} className="w-full py-2.5 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95">
-                  {isRtl ? "حسّن الألوان" : "Enhance colors"}
-                </button>
-              )}
-
-              {activeTool === "stretch" && (
-                <div className="space-y-2">
-                  <label className="text-[10px] font-cairo text-muted-foreground flex items-center gap-2">
-                    <span className="w-4">X</span>
-                    <input type="range" min={30} max={200} value={stretchX} onChange={(e) => setStretchX(Number(e.target.value))} className="flex-1 accent-[hsl(var(--gold))]" />
-                    <span className="w-10 text-end text-foreground">{stretchX}%</span>
-                  </label>
-                  <label className="text-[10px] font-cairo text-muted-foreground flex items-center gap-2">
-                    <span className="w-4">Y</span>
-                    <input type="range" min={30} max={200} value={stretchY} onChange={(e) => setStretchY(Number(e.target.value))} className="flex-1 accent-[hsl(var(--gold))]" />
-                    <span className="w-10 text-end text-foreground">{stretchY}%</span>
-                  </label>
-                  <button onClick={() => withProgress(() => stretchImage(currentImage, stretchX, stretchY))} className="w-full py-2 rounded-xl gradient-gold text-primary-foreground text-xs font-semibold font-cairo active:scale-95">
-                    {isRtl ? "مطّط" : "Stretch"}
                   </button>
                 </div>
               )}
@@ -1552,61 +1452,48 @@ const ZoolProToolsHub = () => {
         </div>
       )}
 
-      {/* Docked side rail — always visible, image stays fully in view */}
+      {/* Bottom dock: category tabs + tools of the selected category */}
       {currentImage && (
-        <aside
-          className="fixed top-[68px] bottom-3 z-40 flex flex-col rounded-2xl border border-gold/25 bg-card/85 backdrop-blur-2xl shadow-xl shadow-black/20 overflow-hidden"
-          style={isRtl ? { right: 4 } : { left: 4 }}
-          dir={isRtl ? "rtl" : "ltr"}
+        <nav
+          aria-label={isRtl ? "أدوات التعديل" : "Editing tools"}
+          className="fixed bottom-0 inset-x-0 z-40 max-w-md mx-auto border-t border-gold/25 bg-card/90 backdrop-blur-2xl pb-[max(env(safe-area-inset-bottom),0.5rem)]"
         >
-          <div className="px-1.5 py-1 border-b border-gold/20 text-center">
-            <span className="text-[8px] font-cairo font-bold text-gold leading-none">
-              {isRtl ? "أدوات" : "Tools"}
-            </span>
-          </div>
-          <div className="flex-1 overflow-y-auto px-1.5 py-1.5 space-y-2 w-[136px]" style={{ scrollbarWidth: "none" }}>
-            {CATEGORIES.map((cat) => {
-              const tools = TOOLS.filter((t) => t.cat === cat.id);
-              if (!tools.length) return null;
+          <div className="flex gap-2 overflow-x-auto no-scrollbar px-3 pt-2.5 pb-2">
+            {TOOLS.filter((t) => t.cat === activeCat).map((t) => {
+              const active = activeTool === t.id;
               return (
-                <div key={cat.id} className="space-y-1">
-                  <p className="text-[7.5px] font-cairo font-bold text-gold/70 text-center leading-none border-b border-gold/10 pb-0.5">
-                    {isRtl ? cat.ar : cat.en}
-                  </p>
-                  <div className="grid grid-cols-3 gap-1">
-                  {tools.map((t) => {
-                    const active = activeTool === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        onClick={() => setActiveTool((prev) => (prev === t.id ? null : t.id))}
-                        disabled={loading}
-                        title={isRtl ? t.ar : t.en}
-                        className={`w-full flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg border transition-all active:scale-95 disabled:opacity-50 ${
-                          active
-                            ? "gradient-gold text-primary-foreground border-gold shadow shadow-gold/40"
-                            : "bg-background/50 text-foreground border-transparent hover:border-gold/40"
-                        }`}
-                      >
-                        <t.icon className="w-3.5 h-3.5" />
-                        <span className="text-[6.5px] font-cairo font-bold leading-none text-center px-0.5 line-clamp-1">
-                          {isRtl ? t.ar : t.en}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  </div>
-                </div>
+                <button
+                  key={t.id}
+                  onClick={() => setActiveTool((prev) => (prev === t.id ? null : t.id))}
+                  disabled={loading}
+                  aria-pressed={active}
+                  className={`shrink-0 w-[68px] flex flex-col items-center gap-1 py-2 rounded-xl border transition-colors disabled:opacity-50 ${active ? "border-gold bg-gold/15 text-gold" : "border-transparent text-foreground"}`}
+                >
+                  <t.icon className="w-5 h-5" />
+                  <span className="text-[10.5px] font-cairo leading-tight text-center line-clamp-1">{isRtl ? t.ar : t.en}</span>
+                </button>
               );
             })}
           </div>
-        </aside>
+          <div role="tablist" className="grid grid-cols-4 border-t border-gold/15">
+            {CATEGORIES.map((cat) => {
+              const selected = activeCat === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => { setActiveCat(cat.id); setActiveTool(null); }}
+                  className={`flex flex-col items-center gap-0.5 py-2 text-[10.5px] font-cairo font-semibold transition-colors ${selected ? "text-gold" : "text-muted-foreground"}`}
+                >
+                  <cat.icon className="w-4 h-4" />
+                  <span className="leading-tight text-center px-1">{isRtl ? cat.ar : cat.en}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       )}
-
-
-
-
-
     </div>
   );
 };
