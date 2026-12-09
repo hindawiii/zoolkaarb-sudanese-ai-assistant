@@ -343,3 +343,8 @@
 @media (prefers-reduced-motion: reduce) {
   .wave-bar, .animate-float, .animate-pulse-glow { animation: none; }
 }
+
+@layer utilities {
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+}

@@ -724,7 +724,7 @@ const ZoolProToolsHub = () => {
   // Eraser / Replace / Clone shared state
   const paintCanvasRef = useRef<HTMLCanvasElement>(null);
   const [brushSize, setBrushSize] = useState(30);
-  const paintState = useRef<{ painting: boolean; mask: HTMLCanvasElement | null; cloneOffset: { x: number; y: number } }>({
+  const paintState = useRef<{ painting: boolean; mask: HTMLCanvasElement | null; cloneOffset: { x: number; y: number }; strokeStarted?: boolean }>({
     painting: false,
     mask: null,
     cloneOffset: { x: 80, y: 80 },
@@ -776,7 +776,7 @@ const ZoolProToolsHub = () => {
     }
   };
 
-  /* ---------- Paint canvas setup (eraser / ai-replace / clone / remove-bg brush) ---------- */
+  /* ---------- Paint canvas setup (eraser / clone / remove-bg brush) ---------- */
   const isPaintToolFor = (t: ToolId | null) =>
     t === "eraser" || t === "clone" || (t === "remove-bg" && rbgMode === "brush");
   useEffect(() => {
